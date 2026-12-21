@@ -10,7 +10,6 @@ import com.vetpetmon.realmengine.common.armor.ArmorPropertiesReloadListener;
 import com.vetpetmon.realmengine.common.attribute.ModsetData;
 import com.vetpetmon.realmengine.common.attribute.ModsetReloadListener;
 import com.vetpetmon.realmengine.common.item.HammerItem;
-import com.vetpetmon.realmengine.common.item.ItemPropertiesData;
 import com.vetpetmon.realmengine.common.item.ItemPropertiesReloadListener;
 import com.vetpetmon.realmengine.common.metaworld.Metaworld;
 import com.vetpetmon.realmengine.common.metaworld.data.QuizDB;
@@ -22,7 +21,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Tier;
-import net.minecraft.world.level.GameRules;
 import net.minecraftforge.common.ForgeConfigSpec;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.AddReloadListenerEvent;
@@ -156,7 +154,7 @@ public class RealmEngine {
             // Send item properties data to the client
             PACKET_HANDLER.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new SyncItemPropertiesPacket(ItemPropertiesData.ITEM_PROPERTIES)
+                new SyncItemPropertiesPacket(ItemPropertiesReloadListener.ITEM_PROPERTIES)
             );
             // Send modsets data to the client
             PACKET_HANDLER.send(

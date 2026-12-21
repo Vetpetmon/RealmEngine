@@ -25,8 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static com.vetpetmon.realmengine.common.item.ItemPropertiesData.ITEM_PROPERTIES;
-
 /**
  * Loads Item Property JSON files from the following path:
  * <pre>
@@ -37,28 +35,31 @@ import static com.vetpetmon.realmengine.common.item.ItemPropertiesData.ITEM_PROP
  * Used by the random gear modifiers generator.
  */
 public class ItemPropertiesReloadListener extends SimpleJsonResourceReloadListener {
+
+    public static Map<String, Map<String, ItemProperties>> ITEM_PROPERTIES = new ConcurrentHashMap<>();
+
     /**
      * Codec for packets and more that use ItemProperties.
      * <br>
      * Refer to Item Properties in random gear modifier documentation for syntax.
      */
-    public record ItemPropertiesCodec(String id, boolean optional, List<Pair<String, String>> items, int randomModCount, boolean replace) {
+    public record ItemProperties(String id, boolean optional, List<Pair<String, String>> items, int randomModCount, boolean replace) {
         private static final Codec<Pair<String,String>> ITEM_PAIR = RecordCodecBuilder.create((instance) -> instance.group(
                 Codec.STRING.fieldOf("item_id").forGetter(Pair::getFirst),
                 Codec.STRING.fieldOf("modset").forGetter(Pair::getSecond)
         ).apply(instance, Pair::of));
-        public static final Codec<ItemPropertiesCodec> CODEC = RecordCodecBuilder.create((instance) -> instance.group(
-                Codec.STRING.fieldOf("id").forGetter(ItemPropertiesCodec::id), // good practice: should be same as filename.
-                Codec.BOOL.optionalFieldOf("optional", true).forGetter(ItemPropertiesCodec::optional), // If error logging is wanted or not.
+        public static final Codec<ItemProperties> CODEC = RecordCodecBuilder.create((instance) -> instance.group(
+                Codec.STRING.fieldOf("id").forGetter(ItemProperties::id), // good practice: should be same as filename.
+                Codec.BOOL.optionalFieldOf("optional", true).forGetter(ItemProperties::optional), // If error logging is wanted or not.
                 // True by default but set to false if error messages about missing or wrong ids is important.
-                Codec.list(ITEM_PAIR).fieldOf("items").forGetter(ItemPropertiesCodec::items), // List of items and their modsets to pull from.
+                Codec.list(ITEM_PAIR).fieldOf("items").forGetter(ItemProperties::items), // List of items and their modsets to pull from.
                 // Note: if an item_id resolves to an ArmorItem it will be rejected, PLEASE use ArmorProperties instead. thank you.
-                Codec.INT.optionalFieldOf("random_mod_count", 1).forGetter(ItemPropertiesCodec::randomModCount), // Number of modifiers to add onto the item(s) defined above.
+                Codec.INT.optionalFieldOf("random_mod_count", 1).forGetter(ItemProperties::randomModCount), // Number of modifiers to add onto the item(s) defined above.
                 // NEW: defaults to 1. Always assume it will default to 1 if not specified. This used to be 0 but what's the point of the object then?
-                Codec.BOOL.optionalFieldOf("replace", false).forGetter(ItemPropertiesCodec::replace) // Replace existing lists instead of adding onto them.
+                Codec.BOOL.optionalFieldOf("replace", false).forGetter(ItemProperties::replace) // Replace existing lists instead of adding onto them.
                 // Override with true to override a mod. NEVER use this in your mod's core datapack ever, only as datapacks manually added to the world save.
                 // i will be very sad if you do the former.
-        ).apply(instance, ItemPropertiesCodec::new));
+        ).apply(instance, ItemProperties::new));
     }
 
 
@@ -73,20 +74,16 @@ public class ItemPropertiesReloadListener extends SimpleJsonResourceReloadListen
             ResourceLocation rl = entry.getKey();
             try {
                 JsonElement json = entry.getValue();
-                var parsed = ItemPropertiesCodec.CODEC.parse(JsonOps.INSTANCE, json).result();
+                var parsed = ItemProperties.CODEC.parse(JsonOps.INSTANCE, json).result();
                 if (parsed.isEmpty()) {
                     RealmEngine.LOGGER.error("Error parsing item properties {}: failed to decode, skipped", rl); continue;
                 }
-                ItemPropertiesCodec itemPropertiesCodec = parsed.get();
-                String id = itemPropertiesCodec.id();
+                ItemProperties itemProperties = parsed.get();
+                String id = itemProperties.id();
 
-                ItemPropertiesData.ItemProperties props = new ItemPropertiesData.ItemProperties(id);
-                props.randomModCount = itemPropertiesCodec.randomModCount();
-
-                // Convert list of pairs to list of ItemEntry objects
-                List<ItemPropertiesData.ItemEntry> itemEntries = new ArrayList<>();
-                for (Pair<String, String> pair : itemPropertiesCodec.items()) {
-                    String itemId = pair.getFirst(), modsetId = pair.getSecond();
+                List<Pair<String, String>> validItems = new ArrayList<>();
+                for (Pair<String, String> pair : itemProperties.items()) {
+                    String itemId = pair.getFirst();
                     // Validate item ids. worry about modset ids laterrrr
                     ResourceLocation itemRl = ResourceLocation.tryParse(itemId);
                     if (itemRl != null) {
@@ -95,15 +92,14 @@ public class ItemPropertiesReloadListener extends SimpleJsonResourceReloadListen
                             if (item instanceof ArmorItem) {
                                 RealmEngine.LOGGER.warn("ItemProperties: armor item '{}' is not allowed in {}; skipping, please use armor properties instead", itemId, rl); continue;
                             }
-                            props.items.add(item);
-                            itemEntries.add(new ItemPropertiesData.ItemEntry(item, modsetId));
-                        } else if (!itemPropertiesCodec.optional()) RealmEngine.LOGGER.error("ItemProperties: unknown item '{}' in {}", itemId, rl);
+                            validItems.add(pair);
+                        } else if (!itemProperties.optional()) RealmEngine.LOGGER.error("ItemProperties: unknown item '{}' in {}", itemId, rl);
                     }
                 }
-                props.itemEntries = itemEntries;
 
-                if (itemPropertiesCodec.replace()) ITEM_PROPERTIES.put(rl.getNamespace(), new ConcurrentHashMap<>());                 // Store into newItemProperties under the namespace (mod id)
-                ITEM_PROPERTIES.computeIfAbsent(rl.getNamespace(), k -> new ConcurrentHashMap<>()).put(props.id, props);
+                ItemProperties validatedProperties = new ItemProperties(id, itemProperties.optional(), validItems, itemProperties.randomModCount(), itemProperties.replace());
+                if (validatedProperties.replace()) ITEM_PROPERTIES.put(rl.getNamespace(), new ConcurrentHashMap<>());
+                ITEM_PROPERTIES.computeIfAbsent(rl.getNamespace(), k -> new ConcurrentHashMap<>()).put(validatedProperties.id(), validatedProperties);
             } catch (Exception ex) {
                 RealmEngine.LOGGER.error("Failed to parse item properties from {}: {}", entry.getKey(), ex.getMessage());
             }
@@ -127,4 +123,3 @@ public class ItemPropertiesReloadListener extends SimpleJsonResourceReloadListen
         }
     }
 }
-

@@ -1,16 +1,17 @@
 package com.vetpetmon.realmengine.mixin;
 
 import com.vetpetmon.realmengine.common.armor.ArmorPropertiesData;
-import com.vetpetmon.realmengine.common.item.ItemPropertiesData;
 import com.vetpetmon.realmengine.common.attribute.IRandomizedGear;
 import com.vetpetmon.realmengine.common.attribute.ModsetData;
 import com.vetpetmon.realmengine.common.attribute.RealmEngineAttributeMod;
+import com.vetpetmon.realmengine.common.item.ItemPropertiesReloadListener;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraftforge.registries.ForgeRegistries;
 import org.spongepowered.asm.mixin.Implements;
 import org.spongepowered.asm.mixin.Interface;
 import org.spongepowered.asm.mixin.Mixin;
@@ -59,8 +60,8 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
             ArmorPropertiesData.ArmorProperties props = realmengine$findArmorProperties();
             if (props != null && props.randomModCount > 0) return props.randomModCount;
         } else {
-            ItemPropertiesData.ItemProperties props = realmengine$findItemProperties();
-            if (props != null && props.randomModCount > 0) return props.randomModCount;
+            ItemPropertiesReloadListener.ItemProperties props = realmengine$findItemProperties();
+            if (props != null && props.randomModCount() > 0) return props.randomModCount();
         }
         return realmengine$gearModCount;
     }
@@ -100,16 +101,12 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
                 }
             }
         } else {
-            for (var namespaceMap : ItemPropertiesData.ITEM_PROPERTIES.values()) {
-                for (var props : namespaceMap.values()) {
-                    if (props.itemEntries != null) for (var entry : props.itemEntries) {
-                        if (entry.item() == (Object) this) {
-                            String modsetId = entry.modsetId();
-                            if (modsetId != null && !modsetId.isEmpty()) return modsetId;
-                        }
-                    }
-                }
-            }
+            String itemId = realmengine$getItemId();
+            if (itemId != null)
+                for (var namespaceMap : ItemPropertiesReloadListener.ITEM_PROPERTIES.values())
+                    for (var props : namespaceMap.values())
+                        for (var entry : props.items())
+                            if (itemId.equals(entry.getFirst())) {String modsetId = entry.getSecond();if (modsetId != null && !modsetId.isEmpty()) return modsetId;}
         }
         return null;
 
@@ -118,7 +115,7 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
     /**
      * Helper method to find the ArmorProperties for this item
      */
-    @SuppressWarnings("SuspiciousMethodCalls") // supress warning; mixin resolves "this" to Item at runtime, so contains() check is valid
+    @SuppressWarnings("SuspiciousMethodCalls") // suppress warning; mixin resolves "this" to Item at runtime, so contains() check is valid
     @Unique
     private ArmorPropertiesData.ArmorProperties realmengine$findArmorProperties() {
         for (var namespaceMap : ArmorPropertiesData.ARMOR_PROPERTIES.values()) for (var props : namespaceMap.values())
@@ -127,11 +124,19 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
     }
 
     @Unique
-    @SuppressWarnings("SuspiciousMethodCalls")
-    private ItemPropertiesData.ItemProperties realmengine$findItemProperties() {
-        for (var namespaceMap : ItemPropertiesData.ITEM_PROPERTIES.values()) for (var props : namespaceMap.values())
-            if (props.items != null && props.items.contains((Object) this)) return props;
+    private ItemPropertiesReloadListener.ItemProperties realmengine$findItemProperties() {
+        String itemId = realmengine$getItemId();
+        if (itemId != null) for (var namespaceMap : ItemPropertiesReloadListener.ITEM_PROPERTIES.values())
+            for (var props : namespaceMap.values()) for (var entry : props.items())
+                if (itemId.equals(entry.getFirst())) return props;
         return null;
+    }
+
+    // helpers
+    @Unique
+    private String realmengine$getItemId() {
+        var itemId = ForgeRegistries.ITEMS.getKey((Item) (Object) this);
+        return itemId == null ? null : itemId.toString();
     }
 
     @Unique
