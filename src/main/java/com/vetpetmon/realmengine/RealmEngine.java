@@ -63,7 +63,7 @@ public class RealmEngine {
     // Directly reference a slf4j logger
     public static final Logger LOGGER = LogUtils.getLogger();
 
-    private static final String PROTOCOL_VERSION = "4";
+    private static final String PROTOCOL_VERSION = "5"; // V5 of protocol moves from manually-defined serialization to codecs. Will obviously break compat with servers running old versions.
     public static CommonProxy PROXY;
     public static final CommonConfig commonConfig;
     public static final ForgeConfigSpec serverConfigSpec;
