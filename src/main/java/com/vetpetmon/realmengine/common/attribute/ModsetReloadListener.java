@@ -1,6 +1,9 @@
 package com.vetpetmon.realmengine.common.attribute;
 
 import com.google.gson.*;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.vetpetmon.realmengine.RealmEngine;
 import com.vetpetmon.realmengine.common.networking.S2C.SyncModsetsPacket;
 import net.minecraft.resources.ResourceLocation;
@@ -14,18 +17,112 @@ import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.server.ServerLifecycleHooks;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 public class ModsetReloadListener extends SimpleJsonResourceReloadListener {
-    // String identifier for randomly picked armor and gear mods:
-    public static final String MODSETS_RESOURCE_FOLDER = "modsets";
 
-    private static final Gson GSON = new GsonBuilder().create();
+    // Global storage: namespace -> modset_id -> Modset
+    public static final Map<String, Map<String, Modset>> MODSETS = new ConcurrentHashMap<>();
 
     public ModsetReloadListener() {
-        super(GSON, MODSETS_RESOURCE_FOLDER);
+        super(new GsonBuilder().create(), "modsets");
     }
+
+    public record ModifierDefinition(String name, String attributeName, double valueMin, double valueMax, String modifierOperation) {
+        public static final Codec<ModifierDefinition> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Codec.STRING.fieldOf("name").forGetter(ModifierDefinition::name),
+                Codec.STRING.fieldOf("attribute_name").forGetter(ModifierDefinition::attributeName),
+                Codec.DOUBLE.optionalFieldOf("min_value",0.0).forGetter(ModifierDefinition::valueMin),
+                Codec.DOUBLE.optionalFieldOf("max_value",1.0).forGetter(ModifierDefinition::valueMax),
+                Codec.STRING.optionalFieldOf("modifier_operation","addition").forGetter(ModifierDefinition::modifierOperation)
+        ).apply(instance, ModifierDefinition::new));
+
+        public AttributeModifier.Operation getOperation() {
+            return switch (modifierOperation.toLowerCase()) {
+                case "addition" -> AttributeModifier.Operation.ADDITION;
+                case "multiply_base" -> AttributeModifier.Operation.MULTIPLY_BASE;
+                case "multiply_total" -> AttributeModifier.Operation.MULTIPLY_TOTAL;
+                default -> throw new IllegalArgumentException("Unknown modifier operation: " + modifierOperation);
+            };
+        }
+        /**
+         * Create a RealmfallAttributeMod with a random value between min and max.
+         * Uses suppliers so the value is captured at creation time but UUID/name are stable.
+         */
+        public RealmEngineAttributeMod createRandomMod() {
+            double randomValue = randomDoubleInRange(valueMin, valueMax);
+
+            // Create suppliers that return consistent values
+            Supplier<UUID> uuidSupplier = () -> java.util.UUID.nameUUIDFromBytes((name + ":" + attributeName).getBytes());
+            Supplier<String> nameSupplier = () -> name;
+            Supplier<Double> valueSupplier = () -> randomValue;
+
+            // Create the appropriate modifier type based on operation
+            return switch (getOperation()) {
+                case MULTIPLY_BASE -> RealmEngineAttributeMod.createMultiplierModByAttributeName(attributeName, uuidSupplier, nameSupplier, valueSupplier);
+                case MULTIPLY_TOTAL -> RealmEngineAttributeMod.createTotalMultiplierModByAttributeName(attributeName, uuidSupplier, nameSupplier, valueSupplier);
+                default -> RealmEngineAttributeMod.createFixedModByAttributeName(attributeName, uuidSupplier, nameSupplier, valueSupplier);
+            };
+        }
+        /**
+         * Generate a random double within the specified range
+         */
+        private static double randomDoubleInRange(double min, double max) {return min + (Math.random() * (max - min));}
+    }
+    public record Modset(String id, RealmEngine.Weekday boostedStatDay, double boostedStatRate, List<ModifierDefinition> modifiers) {
+        public static Codec<Modset> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Codec.STRING.fieldOf("id").forGetter(Modset::id),
+                Codec.STRING.optionalFieldOf("boosted_stat_day", RealmEngine.Weekday.NONE.name()).forGetter(modset -> modset.boostedStatDay.name()),
+                Codec.DOUBLE.optionalFieldOf("boosted_stat_rate", 1.0).forGetter(Modset::boostedStatRate),
+                Codec.list(ModifierDefinition.CODEC).fieldOf("modifiers").forGetter(Modset::modifiers)
+        ).apply(instance, (id, boostedStatDayStr, boostedStatRate, modifiers) -> {
+            RealmEngine.Weekday boostedStatDay;
+            try {
+                boostedStatDay = RealmEngine.Weekday.valueOf(boostedStatDayStr.toUpperCase());
+            } catch (IllegalArgumentException e) {
+                boostedStatDay = RealmEngine.Weekday.NONE;
+            }
+            return new Modset(id, boostedStatDay, boostedStatRate, modifiers);
+        }));
+        /**
+         * Get boosted stat day, defaulting to NONE if null
+         */
+        public RealmEngine.Weekday getBoostedStatDay() {
+            // convert string to enum, defaulting to NONE if invalid
+            return boostedStatDay != null ? boostedStatDay : RealmEngine.Weekday.NONE;
+        }
+
+        /**
+         * Create RealmfallAttributeMod instances with randomized values for all modifiers in this set.
+         * Each call will generate new random values within the defined ranges.
+         */
+        public List<RealmEngineAttributeMod> generateRandomMods() {
+            return modifiers.stream()
+                    .map(ModifierDefinition::createRandomMod)
+                    .toList();
+        }
+    }
+
+    /**
+     * Lookup a modset by ResourceLocation string (e.g., "bisccel:helmet_set")
+     */
+    public static Modset getModset(String modsetId) {
+        if (modsetId == null || modsetId.isEmpty()) return null;
+        ResourceLocation rl = ResourceLocation.tryParse(modsetId);
+        if (rl == null) return null;
+        Map<String, Modset> namespaceMap = MODSETS.get(rl.getNamespace());
+        if (namespaceMap == null) return null;
+        return namespaceMap.get(rl.getPath());
+    }
+    /**
+     * Clear modsets for a specific namespace & path
+     */
+    public static void clearEntry(ResourceLocation resourceLocation) {MODSETS.remove(resourceLocation.toString());}
+
 
     @Override
     protected void apply(@NotNull Map<ResourceLocation, JsonElement> resourceLocationJsonElementMap, @NotNull ResourceManager resourceManager, @NotNull ProfilerFiller profilerFiller) {
@@ -49,128 +146,28 @@ public class ModsetReloadListener extends SimpleJsonResourceReloadListener {
                 boolean replace = root.has("replace") && root.get("replace").isJsonPrimitive() && root.get("replace").getAsBoolean();
 
                 String namespace = resourceLocation.getNamespace();
-                if (replace) ModsetData.clearEntry(resourceLocation); // used to override existing data with same ID across multiple files
+                if (replace) clearEntry(resourceLocation); // used to override existing data with same ID across multiple files
 
-
-                // Create a new Modset
-                ModsetData.Modset modset = new ModsetData.Modset(modsetId);
-
-                // Parse optional boosted stat settings
-                if (root.has("boosted_stat_day") && root.get("boosted_stat_day").isJsonPrimitive()) {
-                    String dayRaw = root.get("boosted_stat_day").getAsString();
-                    modset.setBoostedStatDay(parseWeekday(dayRaw));
-                } else {
-                    modset.setBoostedStatDay(RealmEngine.Weekday.NONE);
+                // Deserialize the modset using Codec
+                var parsedResult = Modset.CODEC.parse(JsonOps.INSTANCE, root).result();
+                if (parsedResult.isEmpty()) {
+                    RealmEngine.LOGGER.error("Error parsing modset {}: failed to decode, skipped", resourceLocation);
+                    continue;
                 }
-                if (root.has("boosted_stat_rate") && root.get("boosted_stat_rate").isJsonPrimitive())
-                    modset.setBoostedStatRate(root.get("boosted_stat_rate").getAsDouble());
-
-                RealmEngine.LOGGER.debug("Loaded modset '{}' boosted_stat_day={} boosted_stat_rate={}", modsetId, modset.getBoostedStatDay(), modset.getBoostedStatRate());
-
-                // Parse the modifiers array
-                if (root.has("modifiers") && root.get("modifiers").isJsonArray()) {
-                    JsonArray modifiersArray = root.getAsJsonArray("modifiers");
-
-                    for (JsonElement modElement : modifiersArray) {
-                        if (!modElement.isJsonObject()) continue;
-
-                        JsonObject modObj = modElement.getAsJsonObject();
-
-                        // Parse modifier fields
-                        String name = modObj.has("name") ? modObj.get("name").getAsString() : null;
-                        String attributeName = modObj.has("attribute_name") ? modObj.get("attribute_name").getAsString() : null;
-                        String operationStr = modObj.has("modifier_operation") ? modObj.get("modifier_operation").getAsString().toLowerCase() : "addition";
-                        double minValue = modObj.has("min_value") ? modObj.get("min_value").getAsDouble() : 0.0;
-                        double maxValue = modObj.has("max_value") ? modObj.get("max_value").getAsDouble() : 0.0;
-
-                        // Validate required fields
-                        if (name == null || attributeName == null) {
-                            RealmEngine.LOGGER.warn("Modset {} has modifier with missing name or attribute_name, skipping", resourceLocation); continue;
-                        }
-                        // Normalize attribute name
-                        String normalizedAttributeName = normalizeAttributeName(attributeName);
-                        // Parse operation type
-                        AttributeModifier.Operation operation = parseOperation(operationStr);
-                        // Create the modifier definition
-                        ModsetData.ModifierDefinition modDef = new ModsetData.ModifierDefinition(
-                            name, normalizedAttributeName, operation, minValue, maxValue
-                        );
-
-                        modset.addModifier(modDef);
-                    }
-                }
+                Modset modset = parsedResult.get();
 
                 // Store the modset
-                Map<String, ModsetData.Modset> namespaceMap = ModsetData.MODSETS.computeIfAbsent(
-                    namespace, k -> new ConcurrentHashMap<>()
-                );
+                Map<String, Modset> namespaceMap = MODSETS.computeIfAbsent(namespace, k -> new ConcurrentHashMap<>());
                 namespaceMap.put(modsetId, modset);
 
-                RealmEngine.LOGGER.debug("Loaded modset '{}' with {} modifiers from {}",
-                    modsetId, modset.getModifiers().size(), resourceLocation);
+                RealmEngine.LOGGER.debug("Loaded modset '{}' with {} modifiers from {}", modsetId, modset.modifiers().size(), resourceLocation);
 
-            } catch (Exception ex) {
-                RealmEngine.LOGGER.error("Failed to parse modset from {}: {}", resourceLocation, ex.getMessage(), ex);
             }
+            catch (Exception ex) {RealmEngine.LOGGER.error("Failed to parse modset from {}: {}", resourceLocation, ex.getMessage(), ex);}
         }
 
         // After all modsets are loaded, sync to all connected clients
         syncToAllPlayers();
-    }
-
-    /**
-     * Parse operation string to AttributeModifier.Operation enum
-     */
-    private AttributeModifier.Operation parseOperation(String operationStr) {
-        if (operationStr == null) return AttributeModifier.Operation.ADDITION;
-
-        String normalized = operationStr.toLowerCase().trim();
-        if (normalized.contains("multiply") && normalized.contains("base"))
-            return AttributeModifier.Operation.MULTIPLY_BASE;
-        else if (normalized.contains("multiply") && (normalized.contains("total") || normalized.contains("overall")))
-            return AttributeModifier.Operation.MULTIPLY_TOTAL;
-        else
-            return AttributeModifier.Operation.ADDITION;
-    }
-
-    /**
-     * Normalize attribute registry names and correct common misnames
-     */
-    private String normalizeAttributeName(String attributeName) {
-        if (attributeName == null) return null;
-
-        // If already resolves, return as-is
-        if (RealmEngineAttributeMod.getAttributeFromString(attributeName) != null) return attributeName;
-
-        // Try common toughness alias: replace "toughness" with "armor_toughness"
-        if (attributeName.contains("toughness") && !attributeName.contains("armor_toughness")) {
-            String candidate = attributeName.replace("toughness", "armor_toughness");
-            if (RealmEngineAttributeMod.getAttributeFromString(candidate) != null) return candidate;
-        }
-
-        // If no namespace provided, try adding minecraft: prefix
-        if (!attributeName.contains(":")) {
-            String candidate = "minecraft:" + attributeName;
-            if (RealmEngineAttributeMod.getAttributeFromString(candidate) != null) return candidate;
-
-            if (attributeName.contains("toughness")) {
-                String candidate2 = "minecraft:" + attributeName.replace("toughness", "armor_toughness");
-                if (RealmEngineAttributeMod.getAttributeFromString(candidate2) != null) return candidate2;
-            }
-        }
-
-        // No normalization found, return original
-        return attributeName;
-    }
-
-    private RealmEngine.Weekday parseWeekday(String dayRaw) {
-        if (dayRaw == null || dayRaw.isBlank()) return RealmEngine.Weekday.NONE;
-        try {
-            return RealmEngine.Weekday.valueOf(dayRaw.trim().toUpperCase());
-        } catch (IllegalArgumentException ex) {
-            RealmEngine.LOGGER.warn("Unknown boosted_stat_day '{}' in modset JSON", dayRaw);
-            return RealmEngine.Weekday.NONE;
-        }
     }
 
     /**
@@ -180,10 +177,7 @@ public class ModsetReloadListener extends SimpleJsonResourceReloadListener {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
             for (ServerPlayer player : server.getPlayerList().getPlayers())
-                RealmEngine.PACKET_HANDLER.send(
-                    PacketDistributor.PLAYER.with(() -> player),
-                    new SyncModsetsPacket(ModsetData.MODSETS)
-                );
+                RealmEngine.PACKET_HANDLER.send(PacketDistributor.PLAYER.with(() -> player), new SyncModsetsPacket(MODSETS));
             RealmEngine.LOGGER.info("Synced modsets to {} connected players", server.getPlayerList().getPlayerCount());
         }
     }

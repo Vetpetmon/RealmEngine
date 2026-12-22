@@ -24,10 +24,10 @@ import java.util.*;
 /**
  * Interface for gear that has randomized stats
  */
+@SuppressWarnings("unused") // pls pls pls gradle im writing a libraryyyyy of course its UNUSED here
 public interface IRandomizedGear {
 
-    String MODS_TAG = "gear_mods";
-    String ARMOR_MODIFIER_TAG = "modifiers"; // tag used by ArmorModPiece
+    String MODS_TAG = "gear_mods", ARMOR_MODIFIER_TAG = "modifiers"; // tag used by ArmorModPiece
 
     /**
      * Get gear mod count
@@ -78,8 +78,8 @@ public interface IRandomizedGear {
      */
     default List<RealmEngineAttributeMod> generateModsFromModset(String modsetId) {
         if (modsetId == null || modsetId.isEmpty()) return Collections.emptyList();
-        
-        ModsetData.Modset modset = ModsetData.getModset(modsetId);
+
+        ModsetReloadListener.Modset modset = ModsetReloadListener.getModset(modsetId);
         if (modset == null) return Collections.emptyList();
         
         return modset.generateRandomMods();
@@ -111,8 +111,7 @@ public interface IRandomizedGear {
      * @param mods List of possible mods (can be empty if using modsets)
      */
     default void generateGearMods(ItemStack stack, List<RealmEngineAttributeMod> mods) {
-        CompoundTag tag = stack.getOrCreateTag();
-        CompoundTag modsTag = new CompoundTag();
+        CompoundTag tag = stack.getOrCreateTag(), modsTag = new CompoundTag();
         
         // Try to use modset first if available
         String modsetId = getModsetId();
@@ -120,26 +119,18 @@ public interface IRandomizedGear {
         
         if (modsetId != null && !modsetId.isEmpty()) {
             List<RealmEngineAttributeMod> modsetMods = generateModsFromModset(modsetId);
-            if (!modsetMods.isEmpty()) {
-                modsToUse = modsetMods;
-            }
+            if (!modsetMods.isEmpty()) modsToUse = modsetMods;
         }
         
         // If we have no mods to work with, create empty tag to mark checked
-        if (modsToUse == null || modsToUse.isEmpty()) {
-            tag.put(MODS_TAG, modsTag);
-            return;
-        }
+        if (modsToUse == null || modsToUse.isEmpty()) {tag.put(MODS_TAG, modsTag);return;}
         
         List<RealmEngineAttributeMod> shuffled = new ArrayList<>(modsToUse);
         Collections.shuffle(shuffled);
         int modCount = Math.min(getGearModCount(), shuffled.size());
         
         // if the item mod count is zero, we still want to make the tag to mark that RNG mods were checked, just leave it empty
-        if (modCount == 0) {
-            tag.put(MODS_TAG, modsTag);
-            return;
-        }
+        if (modCount == 0) {tag.put(MODS_TAG, modsTag);return;}
         
         for (int i = 0; i < modCount; i++) {
             RealmEngineAttributeMod mod = shuffled.get(i);
@@ -168,11 +159,9 @@ public interface IRandomizedGear {
      */
     default List<RealmEngineAttributeMod> readModsFromStack(ItemStack stack) {
         CompoundTag tag = stack.getTag();
-        if (tag == null || !tag.contains(MODS_TAG))
-            return Collections.emptyList();
+        if (tag == null || !tag.contains(MODS_TAG)) return Collections.emptyList();
         CompoundTag modsTag = tag.getCompound(MODS_TAG);
-        if (modsTag.isEmpty())
-            return Collections.emptyList();
+        if (modsTag.isEmpty()) return Collections.emptyList();
         List<RealmEngineAttributeMod> mods = new ArrayList<>();
         for (RealmEngineAttributeMod baseMod : getPossibleMods()) {
             if (modsTag.contains(baseMod.getModiName())) {
@@ -205,26 +194,18 @@ public interface IRandomizedGear {
         double modAmount = modsTag.contains("mod_amount") ? modsTag.getDouble("mod_amount") : 0.0;
         String modAttributeStr = modsTag.contains("mod_attribute") ? modsTag.getString("mod_attribute") : "";
 
-        if (modName.isEmpty() || modAttributeStr.isEmpty())
-            return Collections.emptyList();
+        if (modName.isEmpty() || modAttributeStr.isEmpty()) return Collections.emptyList();
 
         final var attribute = RealmEngineAttributeMod.getAttributeFromString(modAttributeStr);
 
-        java.util.UUID uuid;
-        try {
-            uuid = modUuidStr.isEmpty() ? java.util.UUID.randomUUID() : java.util.UUID.fromString(modUuidStr);
-        } catch (IllegalArgumentException ex) {
-            uuid = java.util.UUID.randomUUID();
-        }
+        UUID uuid;
+        try {uuid = modUuidStr.isEmpty() ? UUID.randomUUID() : UUID.fromString(modUuidStr);}
+        catch (IllegalArgumentException ex) {uuid = UUID.randomUUID();}
 
         RealmEngineAttributeMod rm;
-        java.util.UUID finalUuid = uuid;
-        if (attribute == null) {
-            // Create a lazy resolver mod so the attribute can be resolved later
-            rm = RealmEngineAttributeMod.createFixedModByAttributeName(modAttributeStr, () -> finalUuid, () -> modName, () -> modAmount);
-        } else {
-            rm = RealmEngineAttributeMod.createFixedMod(attribute, () -> finalUuid, () -> modName, () -> modAmount);
-        }
+        UUID finalUuid = uuid;
+        if (attribute == null) rm = RealmEngineAttributeMod.createFixedModByAttributeName(modAttributeStr, () -> finalUuid, () -> modName, () -> modAmount);
+        else rm = RealmEngineAttributeMod.createFixedMod(attribute, () -> finalUuid, () -> modName, () -> modAmount);
         return List.of(rm);
     }
 
@@ -237,11 +218,9 @@ public interface IRandomizedGear {
      */
     static boolean hasArmorModPiece(ItemStack stack, String name) {
         CompoundTag tag = stack.getTag();
-        if (tag == null || !tag.contains(ARMOR_MODIFIER_TAG))
-            return false;
+        if (tag == null || !tag.contains(ARMOR_MODIFIER_TAG)) return false;
         CompoundTag modsTag = tag.getCompound(ARMOR_MODIFIER_TAG);
-        if (modsTag.isEmpty())
-            return false;
+        if (modsTag.isEmpty()) return false;
         String modName = modsTag.contains("mod_item_id") ? modsTag.getString("mod_item_id") : "";
         return modName.equals(name);
     }
@@ -254,12 +233,12 @@ public interface IRandomizedGear {
         double base = 1.0;
         if (modsetId == null || modsetId.isEmpty()) return base;
 
-        ModsetData.Modset modset = ModsetData.getModset(modsetId);
+        ModsetReloadListener.Modset modset = ModsetReloadListener.getModset(modsetId);
         if (modset == null) return base;
 
         RealmEngine.Weekday boostedDay = modset.getBoostedStatDay();
         RealmEngine.Weekday today = RealmEngine.PROXY != null ? RealmEngine.PROXY.getWeekday() : RealmEngine.Weekday.NONE;
-        if (today == boostedDay) return modset.getBoostedStatRate();
+        if (today == boostedDay) return modset.boostedStatRate();
         return base;
     }
 
@@ -278,7 +257,7 @@ public interface IRandomizedGear {
     }
 
     /**
-     * Generate random mods for the beastcuit and store them in NBT.
+     * Generate random mods for the item and store them in NBT.
      * @param stack the ItemStack to generate mods for
      */
     default void generateRandomMods(ItemStack stack){

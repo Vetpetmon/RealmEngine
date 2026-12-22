@@ -18,9 +18,8 @@ public class SyncItemPropertiesPacket {
     private final Map<String, Map<String, ItemPropertiesReloadListener.ItemProperties>> propsData = new ConcurrentHashMap<>();
 
     public SyncItemPropertiesPacket(Map<String, Map<String, ItemPropertiesReloadListener.ItemProperties>> sourceData) {
-        for (var namespaceEntry : sourceData.entrySet()) {
+        for (var namespaceEntry : sourceData.entrySet())
             propsData.put(namespaceEntry.getKey(), new ConcurrentHashMap<>(namespaceEntry.getValue()));
-        }
     }
 
     private SyncItemPropertiesPacket() {

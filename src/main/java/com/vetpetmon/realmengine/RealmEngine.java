@@ -7,7 +7,6 @@ import com.vetpetmon.realmengine.common.CommonConfig;
 import com.vetpetmon.realmengine.common.CommonProxy;
 import com.vetpetmon.realmengine.common.item.ItemPropertiesEvents;
 import com.vetpetmon.realmengine.common.armor.ArmorPropertiesReloadListener;
-import com.vetpetmon.realmengine.common.attribute.ModsetData;
 import com.vetpetmon.realmengine.common.attribute.ModsetReloadListener;
 import com.vetpetmon.realmengine.common.item.HammerItem;
 import com.vetpetmon.realmengine.common.item.ItemPropertiesReloadListener;
@@ -162,7 +161,7 @@ public class RealmEngine {
             // Send modsets data to the client
             PACKET_HANDLER.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new SyncModsetsPacket(ModsetData.MODSETS)
+                new SyncModsetsPacket(ModsetReloadListener.MODSETS)
             );
             LOGGER.debug("Synced armor properties, item properties, and modsets to player: {}", player.getName().getString());
         }

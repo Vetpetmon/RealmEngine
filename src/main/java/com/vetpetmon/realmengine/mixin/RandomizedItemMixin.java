@@ -2,7 +2,7 @@ package com.vetpetmon.realmengine.mixin;
 
 import com.vetpetmon.realmengine.common.armor.ArmorPropertiesReloadListener;
 import com.vetpetmon.realmengine.common.attribute.IRandomizedGear;
-import com.vetpetmon.realmengine.common.attribute.ModsetData;
+import com.vetpetmon.realmengine.common.attribute.ModsetReloadListener;
 import com.vetpetmon.realmengine.common.attribute.RealmEngineAttributeMod;
 import com.vetpetmon.realmengine.common.item.ItemPropertiesReloadListener;
 import net.minecraft.world.entity.Entity;
@@ -78,7 +78,7 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
     public List<RealmEngineAttributeMod> rnggear$getPossibleMods() {
         String modsetId = rnggear$getModsetId();
         if (modsetId != null && !modsetId.isEmpty()) {
-            ModsetData.Modset modset = ModsetData.getModset(modsetId);
+            ModsetReloadListener.Modset modset = ModsetReloadListener.getModset(modsetId);
             if (modset != null) return modset.generateRandomMods();
         }
         return Collections.emptyList();
