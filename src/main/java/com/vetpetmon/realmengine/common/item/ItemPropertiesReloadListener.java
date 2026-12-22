@@ -6,7 +6,7 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.vetpetmon.realmengine.RealmEngine;
-import com.vetpetmon.realmengine.common.networking.SyncItemPropertiesPacket;
+import com.vetpetmon.realmengine.common.networking.S2C.SyncItemPropertiesPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;

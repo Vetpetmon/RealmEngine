@@ -2,8 +2,8 @@ package com.vetpetmon.realmengine.common.networking;
 
 import com.vetpetmon.realmengine.common.armor.ArmorModPiece;
 import com.vetpetmon.realmengine.common.armor.ArmorModUtils;
-import com.vetpetmon.realmengine.common.armor.ArmorPropertiesData;
 import com.vetpetmon.realmengine.common.armor.ItemApplicableArmorMod;
+import com.vetpetmon.realmengine.common.armor.ArmorPropertiesReloadListener;
 import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -12,6 +12,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -72,14 +73,18 @@ public record ApplyArmorModToSlotPacket(int slotIndex, String modItemId) {
                 var key = ForgeRegistries.ITEMS.getKey(applicableMod);
                 String idStr = key != null ? key.toString() : null;
                 if (idStr != null) {
-                    for (var nsMap : ArmorPropertiesData.ARMOR_PROPERTIES.values()) {
+                    for (var nsMap : ArmorPropertiesReloadListener.ARMOR_PROPERTIES.values()) {
                         for (var props : nsMap.values()) {
-                            if (props.applicableMods == null) continue;
-                            for (var am : props.applicableMods) {
+                            for (var am : props.applicableMods()) {
                                 if (idStr.equals(am.getItemID()) || (am.getModItem() != null && am.getModItem() == applicableMod)) {
                                     // Convert applicable Items to ArmorItem where possible
-                                    if (am.getApplicableItems() != null)
-                                        for (var it : am.getApplicableItems()) if (it instanceof ArmorItem ai) supported.add(ai);
+                                    for (Item item : props.getArmorItems()) {
+                                        if (item instanceof ArmorItem armorItem
+                                                && (am.slots() == null || am.slots().isEmpty()
+                                                || am.slots().contains(ArmorPropertiesReloadListener.SlotName.fromEquipmentSlot(armorItem.getEquipmentSlot())))) {
+                                            supported.add(armorItem);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -123,9 +128,8 @@ public record ApplyArmorModToSlotPacket(int slotIndex, String modItemId) {
                 var matched = ArmorModUtils.findArmorModForItem(pkt.modItemId, wornArmor);
                 if (matched != null && matched.getModEffects() != null && !matched.getModEffects().isEmpty()) {
                     var armorModsCompound = new CompoundTag();
-                    for (var me : matched.getModEffects().entrySet()) {
+                    for (var me : matched.getModEffects().entrySet())
                         armorModsCompound.putDouble(me.getKey(), me.getValue().getAmount());
-                    }
                     tag.put("armor_mods", armorModsCompound);
                 }
             }
@@ -143,4 +147,3 @@ public record ApplyArmorModToSlotPacket(int slotIndex, String modItemId) {
         ctx.setPacketHandled(true);
     }
 }
-

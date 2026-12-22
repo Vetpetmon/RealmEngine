@@ -80,7 +80,7 @@ public class ArmorModUtils {
             String modId = modifiers.getString("mod_item_id");
 
             // Find the ArmorMod definition for this specific armor item
-            ArmorPropertiesData.ArmorMod armorMod = findArmorModForItem(modId, armorItem);
+            ArmorPropertiesReloadListener.ApplicableArmorMod armorMod = findArmorModForItem(modId, armorItem);
             if (armorMod != null && armorMod.getModEffects() != null) {
                 // Check if we have an armor_mods compound with effect names
                 if (tag.contains("armor_mods")) {
@@ -88,7 +88,7 @@ public class ArmorModUtils {
 
                     // Iterate through stored effect names
                     for (String effectName : existingArmorMods.getAllKeys()) {
-                        // Look up the effect definition from ArmorPropertiesData
+                        // Look up the effect definition from ArmorPropertiesEvents
                         RealmEngineAttributeMod effectMod = armorMod.getModEffects().get(effectName);
                         if (effectMod != null)
                             // Use effect name (not internal mod name)
@@ -146,18 +146,18 @@ public class ArmorModUtils {
      * Find the ArmorMod definition for a given mod item ID that applies to the specific armor item.
      * If armorItem is null, returns the first match (legacy behavior).
      */
-    public static ArmorPropertiesData.ArmorMod findArmorModForItem(String modItemId, ArmorItem armorItem) {
+    public static ArmorPropertiesReloadListener.ApplicableArmorMod findArmorModForItem(String modItemId, ArmorItem armorItem) {
         if (modItemId == null || modItemId.isEmpty()) return null;
 
-        for (var ns : ArmorPropertiesData.ARMOR_PROPERTIES.values()) {
+        for (var ns : ArmorPropertiesReloadListener.ARMOR_PROPERTIES.values()) {
             for (var props : ns.values()) {
-                if (props.applicableMods == null) continue;
-                for (var am : props.applicableMods) {
+                if (props.applicableMods() == null) continue;
+                for (var am : props.applicableMods()) {
                     if (modItemId.equals(am.getItemID())) {
                         // If armorItem is provided, check if this ArmorMod applies to it
                         if (armorItem != null) {
                             // Check if this armor item is in the armor properties' armor items list
-                            if (props.armorItems != null && props.armorItems.contains(armorItem)) return am; // Found the correct ArmorMod for this specific armor
+                            if (props.getArmorItems().contains(armorItem)) return am;
                         } else return am; // No armor item specified, return first match (legacy)
                     }
                 }
@@ -169,7 +169,7 @@ public class ArmorModUtils {
     /**
      * Legacy method for backward compatibility - finds first match without armor item check
      */
-    public static ArmorPropertiesData.ArmorMod findArmorModForItem(String modItemId) {return findArmorModForItem(modItemId, null);}
+    public static ArmorPropertiesReloadListener.ApplicableArmorMod findArmorModForItem(String modItemId) {return findArmorModForItem(modItemId, null);}
 
     /**
      * Check if an ArmorMod can be applied to a specific ArmorItem
@@ -178,13 +178,13 @@ public class ArmorModUtils {
      * 1. Check slots if defined (most reliable for datapack-driven mods)
      * 2. Check applicableItems list (for specific item matches)
      */
-    public static boolean canApplyModToArmor(ArmorPropertiesData.ArmorMod armorMod, ArmorItem targetArmor) {
+    public static boolean canApplyModToArmor(ArmorPropertiesReloadListener.ApplicableArmorMod armorMod, ArmorItem targetArmor) {
         if (armorMod == null || targetArmor == null) return false;
 
         // PRIMARY: Check slots if defined - this is the most reliable check for datapack mods
-        if (armorMod.getSlots() != null && !armorMod.getSlots().isEmpty()) {
-            var targetSlot = ArmorPropertiesData.ArmorMod.fromEquipmentSlot(targetArmor.getEquipmentSlot());
-            if (targetSlot != null && armorMod.getSlots().contains(targetSlot)) return true;
+        if (armorMod.slots() != null && !armorMod.slots().isEmpty()) {
+            var targetSlot = ArmorPropertiesReloadListener.SlotName.fromEquipmentSlot(targetArmor.getEquipmentSlot());
+            if (targetSlot != null && armorMod.slots().contains(targetSlot)) return true;
         }
 
         // SECONDARY: Check applicableItems if present (specific item whitelist)
@@ -200,13 +200,13 @@ public class ArmorModUtils {
                 if (ai.getDescriptionId().equals(targetArmor.getDescriptionId())) return true;
             }
             // If applicableItems is defined but target doesn't match, only reject if slots weren't checked
-            if (armorMod.getSlots() == null || armorMod.getSlots().isEmpty()) return false;
+            if (armorMod.slots() == null || armorMod.slots().isEmpty()) return false;
         }
 
         // If we get here and slots were defined and matched, return true
-        if (armorMod.getSlots() != null && !armorMod.getSlots().isEmpty()) {
-            var targetSlot = ArmorPropertiesData.ArmorMod.fromEquipmentSlot(targetArmor.getEquipmentSlot());
-            return targetSlot != null && armorMod.getSlots().contains(targetSlot);
+        if (armorMod.slots() != null && !armorMod.slots().isEmpty()) {
+            var targetSlot = ArmorPropertiesReloadListener.SlotName.fromEquipmentSlot(targetArmor.getEquipmentSlot());
+            return targetSlot != null && armorMod.slots().contains(targetSlot);
         }
 
         return false;

@@ -40,7 +40,7 @@ public class ItemApplicableArmorMod extends Item {
         ItemStack held = player.getItemInHand(hand);
         if (level.isClientSide) return InteractionResultHolder.pass(held);
 
-        // Determine supported armor items: prefer armorModPiece supplier if present, otherwise look up via ArmorPropertiesData
+        // Determine supported armor items: prefer armorModPiece supplier if present, otherwise look up via ArmorPropertiesEvents
         List<ArmorItem> supported = new ArrayList<>();
         if (armorModPiece != null) {
             supported = armorModPiece.armorItemSupplier().get();
@@ -48,13 +48,17 @@ public class ItemApplicableArmorMod extends Item {
             // Find ArmorMod entries that reference this item
             var key = ForgeRegistries.ITEMS.getKey(this);
             String idStr = key != null ? key.toString() : null;
-            if (idStr != null) for (var nsMap : ArmorPropertiesData.ARMOR_PROPERTIES.values())
+            if (idStr != null) for (var nsMap : ArmorPropertiesReloadListener.ARMOR_PROPERTIES.values())
                 for (var props : nsMap.values()) {
-                    if (props.applicableMods == null) continue;
-                    for (var am : props.applicableMods) if (idStr.equals(am.getItemID()) || (am.getModItem() != null && am.getModItem() == this))
-                        // Convert applicable Items to ArmorItem where possible
-                        if (am.getApplicableItems() != null)
-                            for (var it : am.getApplicableItems()) if (it instanceof ArmorItem ai) supported.add(ai);
+                    for (var am : props.applicableMods()) if (idStr.equals(am.getItemID()) || am.getModItem() == this) {
+                        for (Item item : props.getArmorItems()) {
+                            if (item instanceof ArmorItem armorItem
+                                    && (am.slots() == null || am.slots().isEmpty()
+                                    || am.slots().contains(ArmorPropertiesReloadListener.SlotName.fromEquipmentSlot(armorItem.getEquipmentSlot())))) {
+                                supported.add(armorItem);
+                            }
+                        }
+                    }
                 }
         }
 
@@ -79,10 +83,9 @@ public class ItemApplicableArmorMod extends Item {
                 }
 
                 if (canApply) {
-                    // If we have an ArmorModPiece (legacy), write its modifiers to the target stack
-                    if (armorModPiece != null) {
-                        armorModPiece.saveToTag(target);
-                    } else {
+                    // If we have an ArmorModPiece (legacy Realmfall before v.11), write its modifiers to the target stack
+                    if (armorModPiece != null) armorModPiece.saveToTag(target);
+                    else {
                         // For datapack-driven mods, we will write a minimal tag identifying the mod item id
                         // so other systems can handle the application. We'll use the same 'modifiers' structure
                         // as ArmorModPiece.saveToTag would do when attribute data is available.
@@ -140,9 +143,7 @@ public class ItemApplicableArmorMod extends Item {
 
                 String sign = (amount >= 0) ? "+" : "-";
                 String name = Component.translatable(attr.getDescriptionId()).getString();
-                String unit = (mod.getOperation() == AttributeModifier.Operation.ADDITION)
-                        ? (!(attr.equals(Attributes.KNOCKBACK_RESISTANCE)) ? " pts" : "%")
-                        : "";
+                String unit = (mod.getOperation() == AttributeModifier.Operation.ADDITION) ? (!(attr.equals(Attributes.KNOCKBACK_RESISTANCE)) ? " pts" : "%") : "";
                 tooltip.add(Component.literal("Mod: " + name + " " + sign + Math.abs(amount) + unit).withStyle(ChatFormatting.GRAY));
             } else {
                 // Fallback when the Attribute object isn't available: use the modifier name as translation key
@@ -157,17 +158,21 @@ public class ItemApplicableArmorMod extends Item {
         if (armorModPiece != null) {
             items = armorModPiece.armorItemSupplier().get();
         } else {
-            // derive items via ArmorPropertiesData
+            // derive items via ArmorPropertiesEvents
             var key = ForgeRegistries.ITEMS.getKey(this);
             String idStr = key != null ? key.toString() : null;
             if (idStr != null) {
-                for (var nsMap : ArmorPropertiesData.ARMOR_PROPERTIES.values()) {
+                for (var nsMap : ArmorPropertiesReloadListener.ARMOR_PROPERTIES.values()) {
                     for (var props : nsMap.values()) {
-                        if (props.applicableMods == null) continue;
-                        for (var am : props.applicableMods) {
+                        for (var am : props.applicableMods()) {
                             if (idStr.equals(am.getItemID()) || (am.getModItem() != null && am.getModItem() == this)) {
-                                if (am.getApplicableItems() != null)
-                                    for (var it : am.getApplicableItems()) if (it instanceof ArmorItem ai) items.add(ai);
+                                for (Item item : props.getArmorItems()) {
+                                    if (item instanceof ArmorItem ai
+                                            && (am.slots() == null || am.slots().isEmpty()
+                                            || am.slots().contains(ArmorPropertiesReloadListener.SlotName.fromEquipmentSlot(ai.getEquipmentSlot())))) {
+                                        items.add(ai);
+                                    }
+                                }
                             }
                         }
                     }

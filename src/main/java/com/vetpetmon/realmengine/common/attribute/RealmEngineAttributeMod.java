@@ -84,6 +84,19 @@ public abstract class RealmEngineAttributeMod {
         return operation;
     }
 
+    /**
+     * Gets string of the operation type for serialization
+     * @return String operation type
+     */
+    public String getOperationTypeString() {
+        return switch (operation) {
+            case ADDITION -> "addition";
+            case MULTIPLY_BASE -> "multiply_base";
+            case MULTIPLY_TOTAL -> "multiply_total";
+            default -> "unknown";
+        };
+    }
+
     public void onAttributeUpdate(LivingEntity entity) {}
 
     /**

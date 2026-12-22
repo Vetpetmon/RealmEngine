@@ -1,4 +1,4 @@
-package com.vetpetmon.realmengine.common.networking;
+package com.vetpetmon.realmengine.common.networking.S2C;
 
 import com.vetpetmon.realmengine.RealmEngine;
 import com.vetpetmon.realmengine.common.attribute.ModsetData;

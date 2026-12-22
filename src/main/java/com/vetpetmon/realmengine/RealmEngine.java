@@ -5,7 +5,7 @@ import com.mojang.logging.LogUtils;
 import com.vetpetmon.realmengine.client.ClientProxy;
 import com.vetpetmon.realmengine.common.CommonConfig;
 import com.vetpetmon.realmengine.common.CommonProxy;
-import com.vetpetmon.realmengine.common.armor.ArmorPropertiesData;
+import com.vetpetmon.realmengine.common.item.ItemPropertiesEvents;
 import com.vetpetmon.realmengine.common.armor.ArmorPropertiesReloadListener;
 import com.vetpetmon.realmengine.common.attribute.ModsetData;
 import com.vetpetmon.realmengine.common.attribute.ModsetReloadListener;
@@ -14,6 +14,9 @@ import com.vetpetmon.realmengine.common.item.ItemPropertiesReloadListener;
 import com.vetpetmon.realmengine.common.metaworld.Metaworld;
 import com.vetpetmon.realmengine.common.metaworld.data.QuizDB;
 import com.vetpetmon.realmengine.common.networking.*;
+import com.vetpetmon.realmengine.common.networking.S2C.SyncArmorPropertiesPacket;
+import com.vetpetmon.realmengine.common.networking.S2C.SyncItemPropertiesPacket;
+import com.vetpetmon.realmengine.common.networking.S2C.SyncModsetsPacket;
 import com.vetpetmon.realmengine.common.tiering.loot.LootConditions;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
@@ -93,7 +96,7 @@ public class RealmEngine {
         MinecraftForge.EVENT_BUS.register(this);
 
         modEventBus.addListener(this::commonSetup);
-        MinecraftForge.EVENT_BUS.register(new ArmorPropertiesData());
+        MinecraftForge.EVENT_BUS.register(new ItemPropertiesEvents());
         MinecraftForge.EVENT_BUS.addListener(this::onAddReloadListeners);
         MinecraftForge.EVENT_BUS.addListener(this::onPlayerLoggedIn);
         MinecraftForge.EVENT_BUS.addListener(this::onServerStarting);
@@ -149,7 +152,7 @@ public class RealmEngine {
             // Send armor properties data to the client
             PACKET_HANDLER.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new SyncArmorPropertiesPacket(ArmorPropertiesData.ARMOR_PROPERTIES)
+                new SyncArmorPropertiesPacket(ArmorPropertiesReloadListener.ARMOR_PROPERTIES)
             );
             // Send item properties data to the client
             PACKET_HANDLER.send(

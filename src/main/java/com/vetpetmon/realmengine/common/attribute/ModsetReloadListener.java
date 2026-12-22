@@ -2,7 +2,7 @@ package com.vetpetmon.realmengine.common.attribute;
 
 import com.google.gson.*;
 import com.vetpetmon.realmengine.RealmEngine;
-import com.vetpetmon.realmengine.common.networking.SyncModsetsPacket;
+import com.vetpetmon.realmengine.common.networking.S2C.SyncModsetsPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;

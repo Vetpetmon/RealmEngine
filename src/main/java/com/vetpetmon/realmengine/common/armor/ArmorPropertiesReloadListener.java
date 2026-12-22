@@ -1,9 +1,14 @@
 package com.vetpetmon.realmengine.common.armor;
 
-import com.google.gson.*;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.vetpetmon.realmengine.RealmEngine;
 import com.vetpetmon.realmengine.common.attribute.RealmEngineAttributeMod;
-import com.vetpetmon.realmengine.common.networking.SyncArmorPropertiesPacket;
+import com.vetpetmon.realmengine.common.networking.S2C.SyncArmorPropertiesPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -11,7 +16,6 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
 import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -25,230 +29,280 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
-import static com.vetpetmon.realmengine.common.armor.ArmorPropertiesData.ARMOR_PROPERTIES;
-
 public class ArmorPropertiesReloadListener extends SimpleJsonResourceReloadListener {
-    // String identifier for armor properties in datapacks
     public static final String ARMOR_PROPERTIES_RESOURCE_FOLDER = "armor_properties";
+    public static final Map<String, Map<String, ArmorProperties>> ARMOR_PROPERTIES = new ConcurrentHashMap<>();
 
-    private static final Gson GSON = new GsonBuilder().create();
+    public enum SlotName {
+        HEAD, CHEST, LEGS, BOOTS;
+
+        public static SlotName fromEquipmentSlot(EquipmentSlot slot) {
+            return switch (slot) {
+                case HEAD -> HEAD;
+                case CHEST -> CHEST;
+                case LEGS -> LEGS;
+                case FEET -> BOOTS;
+                default -> null;
+            };
+        }
+    }
+
+    public record ArmorItemEntry(String itemId, String modsetId) {}
+
+    public record AttributeModifierData(
+            String name,
+            String attributeName,
+            double value,
+            String modifierOperation
+    ) {
+        public static final Codec<AttributeModifierData> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Codec.STRING.optionalFieldOf("name", "").forGetter(AttributeModifierData::name),
+                Codec.STRING.fieldOf("attribute_name").forGetter(AttributeModifierData::attributeName),
+                Codec.DOUBLE.optionalFieldOf("value", 0.0).forGetter(AttributeModifierData::value),
+                Codec.STRING.optionalFieldOf("modifier_operation", "addition").forGetter(AttributeModifierData::modifierOperation)
+        ).apply(instance, AttributeModifierData::new));
+    }
+
+    public record ApplicableArmorMod(
+            String id,
+            boolean optional,
+            List<SlotName> slots,
+            List<AttributeModifierData> modEffects
+    ) {
+        public Item getModItem() {
+            ResourceLocation location = ResourceLocation.tryParse(id);
+            return location == null ? null : ForgeRegistries.ITEMS.getValue(location);
+        }
+
+        public String getItemID() {
+            return id;
+        }
+
+        public List<Item> getApplicableItems() {return List.of();}
+
+        public Map<String, RealmEngineAttributeMod> getModEffects() {
+            return buildEffectMap(modEffects, optional);
+        }
+    }
+
+    public record SetEffect(String name, String attributeName, double value, String modifierOperation) {
+        public static final Codec<SetEffect> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Codec.STRING.fieldOf("name").forGetter(SetEffect::name),
+                Codec.STRING.fieldOf("attribute_name").forGetter(SetEffect::attributeName),
+                Codec.DOUBLE.optionalFieldOf("value", 0.0).forGetter(SetEffect::value),
+                Codec.STRING.optionalFieldOf("modifier_operation", "addition").forGetter(SetEffect::modifierOperation)
+        ).apply(instance, SetEffect::new));
+
+        public AttributeModifierData modifier() {
+            return new AttributeModifierData(name, attributeName, value, modifierOperation);
+        }
+
+        public Map<String, RealmEngineAttributeMod> getAttributeModifiers() {
+            AttributeModifierData modifier = modifier();
+            RealmEngineAttributeMod mod = createAttributeModifier(modifier, false);
+            return mod == null ? Map.of() : Map.of(modifier.attributeName(), mod);
+        }
+    }
+
+    public record ArmorProperties(
+            String id,
+            boolean optional,
+            List<ArmorItemEntry> armorItems,
+            int randomModCount,
+            List<ApplicableArmorMod> applicableMods,
+            List<SetEffect> setEffects,
+            boolean replace
+    ) {
+        private static final Codec<ArmorItemEntry> ARMOR_ITEM_CODEC =
+                RecordCodecBuilder.create(instance -> instance.group(
+                        Codec.STRING.fieldOf("item_id").forGetter(ArmorItemEntry::itemId),
+                        Codec.STRING.optionalFieldOf("modset", "").forGetter(ArmorItemEntry::modsetId)
+                ).apply(instance, ArmorItemEntry::new));
+
+        private static final Codec<ApplicableArmorMod> APPLICABLE_MOD_CODEC =
+                RecordCodecBuilder.create(instance -> instance.group(
+                        Codec.STRING.fieldOf("id").forGetter(ApplicableArmorMod::id),
+                        Codec.BOOL.optionalFieldOf("optional", false).forGetter(ApplicableArmorMod::optional),
+                        Codec.STRING.listOf()
+                                .xmap(
+                                        strings -> {
+                                            List<SlotName> slots = new ArrayList<>();
+                                            for (String string : strings) {
+                                                try {slots.add(SlotName.valueOf(string.toUpperCase()));}
+                                                catch (IllegalArgumentException ignored) {}
+                                            }
+                                            return slots;
+                                        },
+                                        slots -> {
+                                            List<String> strings = new ArrayList<>();
+                                            for (SlotName slot : slots) strings.add(slot.name());
+                                            return strings;
+                                        }
+                                )
+                                .optionalFieldOf("slots", List.of())
+                                .forGetter(ApplicableArmorMod::slots),
+                        Codec.list(AttributeModifierData.CODEC)
+                                .optionalFieldOf("mod_effects", List.of())
+                                .forGetter(ApplicableArmorMod::modEffects)
+                ).apply(instance, ApplicableArmorMod::new));
+
+        public static final Codec<ArmorProperties> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Codec.STRING.fieldOf("id").forGetter(ArmorProperties::id),
+                Codec.BOOL.optionalFieldOf("optional", true).forGetter(ArmorProperties::optional),
+                Codec.list(ARMOR_ITEM_CODEC).fieldOf("armor_items").forGetter(ArmorProperties::armorItems),
+                Codec.INT.optionalFieldOf("random_mod_count", 1).forGetter(ArmorProperties::randomModCount),
+                Codec.list(APPLICABLE_MOD_CODEC).optionalFieldOf("applicable_armor_mods", List.of()).forGetter(ArmorProperties::applicableMods),
+                Codec.list(SetEffect.CODEC).optionalFieldOf("set_effects", List.of()).forGetter(ArmorProperties::setEffects),
+                Codec.BOOL.optionalFieldOf("replace", false).forGetter(ArmorProperties::replace)
+        ).apply(instance, ArmorProperties::new));
+
+        public List<Item> getArmorItems() {
+            List<Item> items = new ArrayList<>();
+            for (ArmorItemEntry entry : armorItems) {
+                ResourceLocation location = ResourceLocation.tryParse(entry.itemId());
+                if (location != null) {
+                    Item item = ForgeRegistries.ITEMS.getValue(location);
+                    if (item != null) items.add(item);
+                }
+            }
+            return items;
+        }
+
+        public List<ArmorItemEntry> armorItemEntries() {
+            return armorItems;
+        }
+
+        public boolean hasFullSet(List<Item> equippedArmorItems) {
+            if (equippedArmorItems == null || equippedArmorItems.isEmpty()) return false;
+            for (Item item : getArmorItems()) if (!equippedArmorItems.contains(item)) return false;
+            return true;
+        }
+
+        public String getModsetIdForItem(Item item) {
+            ResourceLocation key = ForgeRegistries.ITEMS.getKey(item);
+            if (key == null) return null;
+            for (ArmorItemEntry entry : armorItems) if (key.toString().equals(entry.itemId())) return entry.modsetId();
+            return null;
+        }
+
+        public boolean isModApplicable(Item modItem) {
+            ResourceLocation key = ForgeRegistries.ITEMS.getKey(modItem);
+            if (key == null) return false;
+            for (ApplicableArmorMod mod : applicableMods) if (key.toString().equals(mod.id())) return true;
+            return false;
+        }
+
+        public Map<String, SetEffect> getSetEffects() {
+            Map<String, SetEffect> effects = new ConcurrentHashMap<>();
+            for (SetEffect effect : setEffects) effects.put(effect.name(), effect);
+            return effects;
+        }
+
+        public void addSetEffect(String name, SetEffect effect) {setEffects.add(effect);}
+    }
 
     public ArmorPropertiesReloadListener() {
-        super(GSON, ARMOR_PROPERTIES_RESOURCE_FOLDER);
+        super(new GsonBuilder().create(), ARMOR_PROPERTIES_RESOURCE_FOLDER);
     }
 
     @Override
-    protected void apply(Map<ResourceLocation, JsonElement> resourceLocationJsonElementMap, @NotNull ResourceManager resourceManager, @NotNull ProfilerFiller profilerFiller) {
-        // Clear or reload namespace entries as appropriate. We'll replace maps for namespaces encountered.
-        for (Map.Entry<ResourceLocation, JsonElement> e : resourceLocationJsonElementMap.entrySet()) {
-            ResourceLocation rl = e.getKey();
-            JsonElement je = e.getValue();
+    protected void apply(Map<ResourceLocation, JsonElement> resources, @NotNull ResourceManager resourceManager, @NotNull ProfilerFiller profiler) {
+        for (Map.Entry<ResourceLocation, JsonElement> entry : resources.entrySet()) {
+            ResourceLocation location = entry.getKey();
             try {
-                JsonObject root = je.getAsJsonObject();
-                String id = root.has("id") ? root.get("id").getAsString() : rl.getPath();
-
-                ArmorPropertiesData.ArmorProperties props = new ArmorPropertiesData.ArmorProperties(id);
-
-                // Check for "optional" boolean flag: if true, if a missing item or mod is encountered, skip loading this armor properties entry rather than erroring
-                boolean optional = root.has("optional") && root.get("optional").isJsonPrimitive() && root.get("optional").getAsBoolean();
-                // AKA: if "optional" is true, then if we encounter any unknown items or mods while parsing,
-                // we will skip error logging.
-
-                // Parse armor items
-                List<Item> armorItems = new ArrayList<>();
-                List<ArmorPropertiesData.ArmorItemEntry> armorItemEntries = new ArrayList<>();
-                if (root.has("armor_items") && root.get("armor_items").isJsonArray()) {
-                    JsonArray arr = root.getAsJsonArray("armor_items");
-                    for (JsonElement itemEl : arr) {
-                        String itemId = null, modsetId = null;
-                        
-                        if (itemEl.isJsonObject()) {
-                            JsonObject itemObj = itemEl.getAsJsonObject();
-                            if (itemObj.has("item_id")) itemId = itemObj.get("item_id").getAsString();
-                            if (itemObj.has("modset")) modsetId = itemObj.get("modset").getAsString();
-                        }
-                        else if (itemEl.isJsonPrimitive()) itemId = itemEl.getAsString();
-                        
-                        if (itemId != null) {
-                            ResourceLocation itemRl = ResourceLocation.tryParse(itemId);
-                            if (itemRl != null) {
-                                Item item = ForgeRegistries.ITEMS.getValue(itemRl);
-                                if (item != null) {
-                                    armorItems.add(item);
-                                    armorItemEntries.add(new ArmorPropertiesData.ArmorItemEntry(item, modsetId));
-                                }
-                                else if (!optional) RealmEngine.LOGGER.error("ArmorProperties: unknown item '{}' in {}", itemId, rl);
+                JsonElement json = entry.getValue().deepCopy();
+                if (json.isJsonObject()) {
+                    JsonObject root = json.getAsJsonObject();
+                    if (root.has("armor_items") && root.get("armor_items").isJsonArray()) {
+                        var armorArray = root.getAsJsonArray("armor_items");
+                        for (int i = 0; i < armorArray.size(); i++) {
+                            JsonElement armorElement = armorArray.get(i);
+                            if (armorElement.isJsonPrimitive()) {
+                                JsonObject armorObject = new JsonObject();
+                                armorObject.addProperty("item_id", armorElement.getAsString());
+                                armorArray.set(i, armorObject);
                             }
                         }
                     }
-                }
-                props.armorItems = armorItems;
-                props.armorItemEntries = armorItemEntries;
-
-                // Parse random mod count if present
-                if (root.has("random_mod_count") && root.get("random_mod_count").isJsonPrimitive()) {
-                    props.randomModCount = root.get("random_mod_count").getAsInt();
-                }
-
-                // Parse applicable armor mods
-                List<ArmorPropertiesData.ArmorMod> applicableMods = new ArrayList<>();
-                if (root.has("applicable_armor_mods") && root.get("applicable_armor_mods").isJsonArray()) {
-                    JsonArray arr = root.getAsJsonArray("applicable_armor_mods");
-                    for (JsonElement modEl : arr) {
-                        String modId = null;
-                        boolean modOptional = false; // per-mod optional flag
-                        List<ArmorPropertiesData.ArmorMod.SLOT_NAME> slots = null;
-                        Map<String, RealmEngineAttributeMod> modEffects = null;
-                        if (modEl.isJsonObject()) {
-                            JsonObject mo = modEl.getAsJsonObject();
-                            if (mo.has("id")) modId = mo.get("id").getAsString();
-                            if (mo.has("optional") && mo.get("optional").isJsonPrimitive()) modOptional = mo.get("optional").getAsBoolean();
-                            if (mo.has("slots") && mo.get("slots").isJsonArray()) {
-                                slots = new ArrayList<>();
-                                for (JsonElement s : mo.getAsJsonArray("slots")) {
-                                    if (s.isJsonPrimitive()) {
-                                        try {
-                                            String sl = s.getAsString();
-                                            ArmorPropertiesData.ArmorMod.SLOT_NAME sn = ArmorPropertiesData.ArmorMod.SLOT_NAME.valueOf(sl.toUpperCase());
-                                            slots.add(sn);
-                                        } catch (Exception ex) {
-                                            RealmEngine.LOGGER.warn("Unknown slot '{}' for armor mod in {}", s.getAsString(), rl);
-                                        }
-                                    }
+                    if (root.has("applicable_armor_mods") && root.get("applicable_armor_mods").isJsonArray()) {
+                        var modArray = root.getAsJsonArray("applicable_armor_mods");
+                        for (int i = 0; i < modArray.size(); i++) {
+                            JsonElement modElement = modArray.get(i);
+                            if (!modElement.isJsonObject()) {
+                                if (modElement.isJsonPrimitive()) {
+                                    JsonObject modObject = new JsonObject();
+                                    modObject.addProperty("id", modElement.getAsString());
+                                    modArray.set(i, modObject);
                                 }
+                                continue;
                             }
-
-                            // Parse per-mod effects: support both 'mod_effects' and 'mod_effects:' keys to be tolerant
-                            String[] modEffectsKeys = new String[]{"mod_effects", "mod_effects:"};
-                            for (String key : modEffectsKeys) {
-                                if (mo.has(key) && mo.get(key).isJsonArray()) {
-                                    JsonArray effs = mo.getAsJsonArray(key);
-                                    modEffects = new ConcurrentHashMap<>();
-                                    for (JsonElement effEl : effs) {
-                                        if (!effEl.isJsonObject()) continue;
-                                        JsonObject effObj = effEl.getAsJsonObject();
-                                        String effectName = effObj.has("name") ? effObj.get("name").getAsString() : null;
-                                        // Create the attribute modifier; use modOptional OR top-level optional to decide logging
-                                        RealmEngineAttributeMod ram = parseAttributeModifier(effObj, (modOptional || optional));
-                                        if (ram != null) {
-                                            String keyName = effectName != null ? effectName : ram.getModiName();
-                                            modEffects.put(keyName, ram);
-                                        }
-                                    }
-                                    break; // stop after first present key
-                                }
-                            }
-                        } else if (modEl.isJsonPrimitive()) modId = modEl.getAsString();
-                        if (modId != null) {
-                            ResourceLocation modRl = ResourceLocation.tryParse(modId);
-                            Item item = null;
-                            if (modRl != null) {
-                                item = ForgeRegistries.ITEMS.getValue(modRl);
-                                if (item == null && !modOptional && !optional) RealmEngine.LOGGER.error("ArmorProperties: unknown mod item '{}' in {}", modId, rl);
-                            }
-                            // Build applicableItems: if slots are provided, we'll filter armorItems by EquipmentSlot
-                            List<Item> appItems = new ArrayList<>();
-                            if (slots != null && !slots.isEmpty()) {
-                                for (Item armorItem : armorItems) {
-                                    if (armorItem instanceof ArmorItem ai) {
-                                        EquipmentSlot es = ai.getEquipmentSlot();
-                                        // If the slot matches one of the defined slots, add to applicable items
-                                        if (slots.contains(ArmorPropertiesData.ArmorMod.fromEquipmentSlot(es)))
-                                            appItems.add(armorItem);
-                                    }
-                                }
-                            }
-                            ArmorPropertiesData.ArmorMod am = new ArmorPropertiesData.ArmorMod(modId, item, appItems, slots, modOptional, modEffects);
-                            applicableMods.add(am);
+                            JsonObject modObject = modElement.getAsJsonObject();
+                            if (!modObject.has("mod_effects") && modObject.has("mod_effects:"))
+                                modObject.add("mod_effects", modObject.remove("mod_effects:"));
                         }
                     }
                 }
-                props.applicableMods = applicableMods;
-
-                // Parse set effects
-                if (root.has("set_effects") && root.get("set_effects").isJsonArray()) {
-                    JsonArray arr = root.getAsJsonArray("set_effects");
-                    for (JsonElement effectEl : arr) {
-                        if (!effectEl.isJsonObject()) continue;
-                        JsonObject effObj = effectEl.getAsJsonObject();
-                        String effectName = effObj.has("name") ? effObj.get("name").getAsString() : null;
-                        if (effectName == null) continue;
-                        ArmorPropertiesData.SetEffect setEffect = new ArmorPropertiesData.SetEffect(effectName);
-
-                        String attributeName = effObj.has("attribute_name") ? effObj.get("attribute_name").getAsString() : null;
-                        RealmEngineAttributeMod mod = parseAttributeModifier(effObj, optional); // if optional is true, we'll skip logging errors for unknown attributes and just not add the modifier
-                        if (attributeName != null && mod != null) setEffect.addAttributeModifier(attributeName, mod);
-
-                        props.addSetEffect(effectName, setEffect);
-                    }
-                    RealmEngine.LOGGER.debug("Loaded armor properties '{}' with {} armor items, {} applicable mods, and {} set effects from {}",
-                            props.id, props.armorItems.size(), props.applicableMods.size(), props.setEffects.size(), rl);
+                var parsed = ArmorProperties.CODEC.parse(JsonOps.INSTANCE, json);
+                if (parsed.result().isEmpty()) {
+                    RealmEngine.LOGGER.error("Error parsing armor properties {}: {}", location, parsed.error().orElseThrow().message());
+                    continue;
                 }
 
-                // Store into ARMOR_PROPERTIES under the namespace (mod id)
-                String namespace = rl.getNamespace();
-                // Honor a top-level "replace" boolean: if true, clear any existing entries for this namespace
-                if (root.has("replace") && root.get("replace").isJsonPrimitive() && root.get("replace").getAsBoolean()) {
-                    ARMOR_PROPERTIES.put(namespace, new ConcurrentHashMap<>());
-                }
+                ArmorProperties properties = parsed.result().orElseThrow();
+                if (properties.replace()) ARMOR_PROPERTIES.put(location.getNamespace(), new ConcurrentHashMap<>());
+                ARMOR_PROPERTIES.computeIfAbsent(location.getNamespace(), key -> new ConcurrentHashMap<>()).put(properties.id(), properties);
 
-                Map<String, ArmorPropertiesData.ArmorProperties> namespaceMap = ARMOR_PROPERTIES.computeIfAbsent(namespace, k -> new ConcurrentHashMap<>());
-                namespaceMap.put(props.id, props);
-
-            } catch (Exception ex) {
-                RealmEngine.LOGGER.error("Failed to parse armor properties from {}: {}", e.getKey(), ex.getMessage());
-                // stack traces are noisy in datapack parsing; message logged above
+                RealmEngine.LOGGER.debug(
+                        "Loaded armor properties '{}' with {} armor items, {} applicable mods, and {} set effects from {}",
+                        properties.id(), properties.armorItems().size(), properties.applicableMods().size(),
+                        properties.setEffects().size(), location
+                );
             }
+            catch (Exception exception) {RealmEngine.LOGGER.error("Failed to parse armor properties from {}: {}", location, exception.getMessage());}
         }
 
-        // After all armor properties are loaded, sync to all connected clients
+        // After all armor properties are loaded, sync to all connected clients. Preserves hotswapping
         syncToAllPlayers();
     }
 
-    // Parse each attribute modifier from JSON and build RealmfallAttributeMod objects
-    private RealmEngineAttributeMod parseAttributeModifier(JsonElement json, boolean optional) {
-        if (json == null || !json.isJsonObject()) return null;
-        JsonObject obj = json.getAsJsonObject();
-        String attributeName = obj.has("attribute_name") ? obj.get("attribute_name").getAsString() : null;
-        if (attributeName == null || attributeName.isEmpty()) return null;
-
-        // Normalize attribute name early so supplier UUIDs include normalized name
-        String normalizedAttributeName = normalizeAttributeName(attributeName);
-        // Check if it resolves to a valid attribute; if not, log error and skip this modifier
-        if (RealmEngineAttributeMod.getAttributeFromString(normalizedAttributeName) == null) {
-            if (!optional) RealmEngine.LOGGER.error("Unknown attribute '{}' for armor set effect in {}", attributeName, json);
-            return null;
+    static Map<String, RealmEngineAttributeMod> buildEffectMap(List<AttributeModifierData> effects, boolean optional) {
+        if (effects == null || effects.isEmpty()) return Map.of();
+        Map<String, RealmEngineAttributeMod> result = new ConcurrentHashMap<>();
+        for (AttributeModifierData effect : effects) {
+            RealmEngineAttributeMod mod = createAttributeModifier(effect, optional);
+            if (mod != null) {
+                String name = effect.name().isBlank() ? mod.getModiName() : effect.name();
+                result.put(name, mod);
+            }
         }
-
-        double value = obj.has("value") ? obj.get("value").getAsDouble() : 0.0;
-        String op = obj.has("modifier_operation") ? obj.get("modifier_operation").getAsString().toLowerCase() : "addition";
-        String effectName = obj.has("name") ? obj.get("name").getAsString() : ("mod_" + normalizedAttributeName);
-
-        // Supplier for UUID and name and value (lazy)
-        Supplier<UUID> uuidSupplier = () -> UUID.nameUUIDFromBytes((effectName + ":" + normalizedAttributeName).getBytes());
-        Supplier<String> nameSupplier = () -> effectName;
-        Supplier<Double> valueSupplier = () -> value;
-
-        try {
-            if (op.contains("multiply") && op.contains("base"))
-                return RealmEngineAttributeMod.createMultiplierModByAttributeName(normalizedAttributeName, uuidSupplier, nameSupplier, valueSupplier);
-            else if (op.contains("multiply") && (op.contains("total") || op.contains("overall")))
-                return RealmEngineAttributeMod.createTotalMultiplierModByAttributeName(normalizedAttributeName, uuidSupplier, nameSupplier, valueSupplier);
-            else // default to addition
-                return RealmEngineAttributeMod.createFixedModByAttributeName(normalizedAttributeName, uuidSupplier, nameSupplier, valueSupplier);
-        } catch (Exception ex) {
-            RealmEngine.LOGGER.error("Failed to create attribute modifier for attribute '{}': {}", attributeName, ex.getMessage());
-            return null;
-        }
+        return result;
     }
 
-    // Normalize attribute registry names and correct common misnames (returns original if no better match found)
-    private String normalizeAttributeName(String attributeName) {
-        if (attributeName == null) return null;
-        // If already resolves, return as-is
+    static RealmEngineAttributeMod createAttributeModifier(AttributeModifierData effect, boolean optional) {
+        if (effect == null || effect.attributeName() == null || effect.attributeName().isBlank()) return null;
+        String attributeName = normalizeAttributeName(effect.attributeName());
+        if (RealmEngineAttributeMod.getAttributeFromString(attributeName) == null) {
+            if (!optional) RealmEngine.LOGGER.error("Unknown attribute '{}' for armor properties", effect.attributeName());
+            return null;
+        }
+
+        String effectName = effect.name().isBlank() ? "mod_" + attributeName : effect.name();
+        Supplier<UUID> uuidSupplier = () -> UUID.nameUUIDFromBytes((effectName + ":" + attributeName).getBytes());
+        Supplier<String> nameSupplier = () -> effectName;
+        Supplier<Double> valueSupplier = effect::value;
+        String operation = effect.modifierOperation().toLowerCase();
+
+        if (operation.contains("multiply") && operation.contains("base"))
+            return RealmEngineAttributeMod.createMultiplierModByAttributeName(attributeName, uuidSupplier, nameSupplier, valueSupplier);
+        if (operation.contains("multiply") && (operation.contains("total") || operation.contains("overall")))
+            return RealmEngineAttributeMod.createTotalMultiplierModByAttributeName(attributeName, uuidSupplier, nameSupplier, valueSupplier);
+        return RealmEngineAttributeMod.createFixedModByAttributeName(attributeName, uuidSupplier, nameSupplier, valueSupplier);
+    }
+
+    private static String normalizeAttributeName(String attributeName) {
         if (RealmEngineAttributeMod.getAttributeFromString(attributeName) != null) return attributeName;
 
-        // Try common toughness alias: replace "toughness" with "armor_toughness"
+        // Try common toughness alias: replace "toughness" with "armor_toughness" common mistake.
         if (attributeName.contains("toughness") && !attributeName.contains("armor_toughness")) {
             String candidate = attributeName.replace("toughness", "armor_toughness");
             if (RealmEngineAttributeMod.getAttributeFromString(candidate) != null) return candidate;
@@ -263,8 +317,6 @@ public class ArmorPropertiesReloadListener extends SimpleJsonResourceReloadListe
                 if (RealmEngineAttributeMod.getAttributeFromString(candidate2) != null) return candidate2;
             }
         }
-
-        // No normalization found, return original
         return attributeName;
     }
 
@@ -274,12 +326,8 @@ public class ArmorPropertiesReloadListener extends SimpleJsonResourceReloadListe
     private void syncToAllPlayers() {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
-            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                RealmEngine.PACKET_HANDLER.send(
-                    PacketDistributor.PLAYER.with(() -> player),
-                    new SyncArmorPropertiesPacket(ARMOR_PROPERTIES)
-                );
-            }
+            for (ServerPlayer player : server.getPlayerList().getPlayers())
+                RealmEngine.PACKET_HANDLER.send(PacketDistributor.PLAYER.with(() -> player), new SyncArmorPropertiesPacket(ARMOR_PROPERTIES));
             RealmEngine.LOGGER.info("Synced armor properties to {} connected players", server.getPlayerList().getPlayerCount());
         }
     }

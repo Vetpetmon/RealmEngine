@@ -1,6 +1,6 @@
 package com.vetpetmon.realmengine.mixin;
 
-import com.vetpetmon.realmengine.common.armor.ArmorPropertiesData;
+import com.vetpetmon.realmengine.common.armor.ArmorPropertiesReloadListener;
 import com.vetpetmon.realmengine.common.attribute.IRandomizedGear;
 import com.vetpetmon.realmengine.common.attribute.ModsetData;
 import com.vetpetmon.realmengine.common.attribute.RealmEngineAttributeMod;
@@ -10,6 +10,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.registries.ForgeRegistries;
 import org.spongepowered.asm.mixin.Implements;
@@ -57,8 +58,8 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
      */
     public int rnggear$getGearModCount() {
         if ((Object) this instanceof ArmorItem) {
-            ArmorPropertiesData.ArmorProperties props = realmengine$findArmorProperties();
-            if (props != null && props.randomModCount > 0) return props.randomModCount;
+            ArmorPropertiesReloadListener.ArmorProperties props = realmengine$findArmorProperties();
+            if (props != null && props.randomModCount() > 0) return props.randomModCount();
         } else {
             ItemPropertiesReloadListener.ItemProperties props = realmengine$findItemProperties();
             if (props != null && props.randomModCount() > 0) return props.randomModCount();
@@ -85,15 +86,16 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
     }
 
     /**
-     * Get modset ID by looking up from ArmorPropertiesData.
+     * Get modset ID by looking up from ArmorPropertiesEvents.
      * This allows vanilla armor items to use modsets defined in armor properties JSON.
      */
     public String rnggear$getModsetId() {
         if ((Object) this instanceof ArmorItem) {
-            for (var namespaceMap : ArmorPropertiesData.ARMOR_PROPERTIES.values()) {
+            for (var namespaceMap : ArmorPropertiesReloadListener.ARMOR_PROPERTIES.values()) {
                 for (var props : namespaceMap.values()) {
-                    if (props.armorItemEntries != null) for (var entry : props.armorItemEntries) {
-                        if (entry.item() == (Object) this) {
+                    if (props.armorItemEntries() != null) for (var entry : props.armorItemEntries()) {
+                        ResourceLocation key = ForgeRegistries.ITEMS.getKey((Item) (Object) this);
+                        if (key != null && key.toString().equals(entry.itemId())) {
                             String modsetId = entry.modsetId();
                             if (modsetId != null && !modsetId.isEmpty()) return modsetId;
                         }
@@ -117,9 +119,9 @@ public abstract class RandomizedItemMixin implements IRandomizedGear {
      */
     @SuppressWarnings("SuspiciousMethodCalls") // suppress warning; mixin resolves "this" to Item at runtime, so contains() check is valid
     @Unique
-    private ArmorPropertiesData.ArmorProperties realmengine$findArmorProperties() {
-        for (var namespaceMap : ArmorPropertiesData.ARMOR_PROPERTIES.values()) for (var props : namespaceMap.values())
-            if (props.armorItems != null && props.armorItems.contains((Object) this)) return props;
+    private ArmorPropertiesReloadListener.ArmorProperties realmengine$findArmorProperties() {
+        for (var namespaceMap : ArmorPropertiesReloadListener.ARMOR_PROPERTIES.values()) for (var props : namespaceMap.values())
+            if (props.getArmorItems().contains((Object) this)) return props;
         return null;
     }
 
